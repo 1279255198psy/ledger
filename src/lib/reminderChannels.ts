@@ -151,9 +151,10 @@ async function applyMobile(settings: ReminderSettings): Promise<void> {
   const notifications = buildMobileSchedules(settings)
   if (notifications.length === 0) return
   const { LocalNotifications: plugin } = await loadMobileModule()
-  // `isExactNotification: false` keeps Android from sending the user to the
-  // "Alarms & reminders" permission screen here. Inexact alarms still survive
-  // a closed app, and allowWhileIdle keeps them firing through Doze.
+  // Exact alarms are pre-granted through USE_EXACT_ALARM (Android 13+) and
+  // SCHEDULE_EXACT_ALARM (Android 12), so this does not open the "Alarms &
+  // reminders" settings screen. `allowWhileIdle` makes each one-shot fire at
+  // its chosen minute even while the phone is dozing.
   await plugin.schedule({
     notifications: notifications.map((item) => ({
       ...item,

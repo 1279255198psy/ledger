@@ -143,65 +143,79 @@ export function isReminderDueNow(
 
 /**
  * IDs used on Android. A fixed range makes cancel-and-reschedule safe after
- * the user changes the time or weekdays.
+ * the user changes the time or weekdays. 6399 stays reserved for the test
+ * notification.
  */
-export const MOBILE_REMINDER_IDS = Array.from({ length: 12 }, (_, index) => 6301 + index)
+export const MOBILE_REMINDER_IDS = Array.from({ length: 40 }, (_, index) => 6301 + index)
+
+/** How many upcoming occurrences are kept armed on the phone. */
+const MOBILE_REMINDER_LIMIT = 30
+
+/** Upper bound for the one-shot window, so weekly schedules still get a full set. */
+const MOBILE_REMINDER_HORIZON_DAYS = 180
 
 export interface MobileReminderSchedule {
   id: number
   title: string
   body: string
   /**
-   * Android 12+ treats exact alarms as a separate special permission, and the
-   * local-notifications plugin opens a system settings screen while scheduling
-   * when this is left at its default (`true`). A minute-level reminder does not
-   * need that detour, so opt into inexact alarms and let the plugin schedule
-   * reliably without extra permission.
+   * The manifest declares USE_EXACT_ALARM (Android 13+) and
+   * SCHEDULE_EXACT_ALARM (Android 12), so exact alarms do not send the user to
+   * the "Alarms & reminders" settings screen. Exactness matters here: an
+   * inexact daily reminder can be delivered up to an hour late, and the plugin
+   * rebuilds repeating schedules as non-wakeup alarms, which only fire once a
+   * sleeping phone happens to wake up.
    */
-  isExactNotification: false
+  isExactNotification: true
   schedule: {
-    on: { hour: number; minute: number; weekday?: number }
-    repeats: true
+    at: Date
     allowWhileIdle: true
   }
 }
 
 /**
- * Builds the native schedules. Capacitor counts weekdays from Sunday = 1,
- * while JavaScript counts Sunday = 0.
+ * Builds the native schedules as one-shot exact alarms for each upcoming
+ * occurrence. The plugin's repeating `on` schedule is avoided on purpose: its
+ * native rebuild drops the wake-up flag, so on a sleeping phone later days
+ * wait for the next Doze maintenance window (usually the small hours).
+ *
+ * The list is re-armed every time the app is opened or returns to the
+ * foreground; MOBILE_REMINDER_LIMIT occurrences keep working while the app is
+ * left closed.
  */
 export function buildMobileSchedules(
   settings: ReminderSettings,
+  now = new Date(),
 ): MobileReminderSchedule[] {
   if (!settings.enabled) return []
   const { hour, minute } = parseReminderTime(settings.time)
-  const days = activeWeekdays(settings)
+  const days = new Set(activeWeekdays(settings))
+  const schedules: MobileReminderSchedule[] = []
 
-  if (settings.frequency === 'daily') {
-    return [
-      {
-        id: MOBILE_REMINDER_IDS[0],
-        title: REMINDER_TITLE,
-        body: REMINDER_BODY,
-        isExactNotification: false,
-        schedule: {
-          on: { hour, minute },
-          repeats: true,
-          allowWhileIdle: true,
-        },
-      },
-    ]
+  for (
+    let offset = 0;
+    offset <= MOBILE_REMINDER_HORIZON_DAYS && schedules.length < MOBILE_REMINDER_LIMIT;
+    offset += 1
+  ) {
+    const at = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate() + offset,
+      hour,
+      minute,
+      0,
+      0,
+    )
+    if (!days.has(at.getDay())) continue
+    if (at.getTime() <= now.getTime()) continue
+    schedules.push({
+      id: MOBILE_REMINDER_IDS[schedules.length],
+      title: REMINDER_TITLE,
+      body: REMINDER_BODY,
+      isExactNotification: true,
+      schedule: { at, allowWhileIdle: true },
+    })
   }
 
-  return days.map((day) => ({
-    id: MOBILE_REMINDER_IDS[1 + day],
-    title: REMINDER_TITLE,
-    body: REMINDER_BODY,
-    isExactNotification: false,
-    schedule: {
-      on: { weekday: day + 1, hour, minute },
-      repeats: true,
-      allowWhileIdle: true,
-    },
-  }))
+  return schedules
 }
